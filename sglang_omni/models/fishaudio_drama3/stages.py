@@ -251,7 +251,21 @@ def create_tts_engine_executor(
     tp_rank: int = 0,
     tp_size: int = 1,
     nccl_port: int | None = None,
-) -> OmniScheduler[Drama3RequestData]:
+    strata_binary: str | None = None,
+    strata_gguf: str | None = None,
+    strata_expert_slots: int = 8,
+) -> OmniScheduler[Drama3RequestData] | ThreadedSimpleScheduler:
+    if strata_binary or strata_gguf:
+        if not (strata_binary and strata_gguf and tp_size == 1):
+            raise ValueError("Strata requires both paths and tensor parallel size one")
+        from .strata_stage import create_executor
+        return create_executor(
+            model_path, binary=strata_binary, gguf=strata_gguf, expert_slots=strata_expert_slots,
+            context_length=context_length, max_running_requests=max_running_requests,
+            max_prompt_rows=max_prompt_rows, max_new_tokens=max_new_tokens,
+            stream_stride=stream_stride, stream_followup_stride_ramp=stream_followup_stride_ramp,
+            stream_followup_stride=stream_followup_stride, gpu_id=gpu_id,
+        )
     overrides = dict(server_args_overrides or {})
     mem_fraction_static = overrides.get("mem_fraction_static")
     if total_gpu_memory_fraction is None:

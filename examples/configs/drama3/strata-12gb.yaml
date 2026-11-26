@@ -1,0 +1,40 @@
+# Replace /path/to/workspace and the binary/model paths before serving.
+config_cls: Drama3PipelineConfig
+model_path: /path/to/workspace/models/fishaudio/drama-3-int4
+
+stages:
+  preprocessing:
+    gpu: null
+    total_reserve_bytes: null
+    factory:
+      device: cpu
+      max_concurrency: 1
+      reference_encode_dtype: float32
+      reference_encode_graph_max_seconds: 0
+  tts_engine:
+    gpu: 0
+    gpu_memory_fraction: 0.67
+    factory:
+      strata_binary: /path/to/workspace/strata-trial/build/strata-q36
+      strata_gguf: /path/to/workspace/models/ggml-org/drama-3-GGUF/drama-3-Q4_K_M.gguf
+      strata_expert_slots: 8
+      context_length: 768
+      max_running_requests: 1
+      max_prompt_rows: 384
+      max_new_tokens: 192
+      first_frame_cuda_graphs: false
+      gdn_prefill_cuda_graphs: false
+      tower_fused_layers: false
+  vocoder:
+    gpu: 0
+    gpu_memory_fraction: 0.30
+    factory:
+      device: cuda
+      codec_path: /path/to/workspace/models/fishaudio/drama-3-int4/codec.pth
+      max_batch_size: 1
+      max_stream_batch_size: 1
+      stream_slot_count: 1
+      stream_window_batch_size: 1
+      stream_decode: overlap
+      window_cuda_graphs: false
+      non_streaming_cuda_graph_max_frames: 0
