@@ -320,8 +320,12 @@ def test_pure_vision_mode_uses_direct_pointer_without_ax(monkeypatch: pytest.Mon
         # Scroll with only dy defaults hover to [500, 500].
         res_s2, _ = await ex._execute_tool("scroll", {"dy": 500}, 6)
         assert res_s2["ok"] is True
-        assert res_s2["ticks"] >= 4
-        res_t, _ = await ex._execute_tool("type_text", {"text": "line1\nline2"}, 7)
+        assert res_s2["ticks"] >= 6
+        # Small notch-like values (1..20) scale by 100 px so pages actually scroll.
+        res_s3, _ = await ex._execute_tool("scroll", {"amount": 5, "direction": "up"}, 7)
+        assert res_s3["ok"] is True
+        assert res_s3["dy"] == -500
+        res_t, _ = await ex._execute_tool("type_text", {"text": "line1\nline2"}, 8)
         assert res_t["ok"] is True
         assert any(e.get("type") == "pointer" for e in page.pointer_bar.events)
         assert page.pointer_bar.events[0] == {
@@ -333,15 +337,17 @@ def test_pure_vision_mode_uses_direct_pointer_without_ax(monkeypatch: pytest.Mon
         assert action_events[0]["desktop_point"] == [500.0, 200.0]
         assert action_events[1]["desktop_point"] == [500.0, 200.0]
         scroll_ticks_1 = [v for k, v in recorded if k == "scroll"]
-        assert len(scroll_ticks_1) == res_s["ticks"] + res_s2["ticks"]
+        assert len(scroll_ticks_1) == res_s["ticks"] + res_s2["ticks"] + res_s3["ticks"]
         assert sum(scroll_ticks_1[: res_s["ticks"]]) == 480
-        assert sum(scroll_ticks_1[res_s["ticks"] :]) >= 480
+        assert sum(scroll_ticks_1[res_s["ticks"] : res_s["ticks"] + res_s2["ticks"]]) == 500
+        assert sum(scroll_ticks_1[res_s["ticks"] + res_s2["ticks"] :]) == -500
         non_scroll = [item for item in recorded if item[0] != "scroll"]
         assert non_scroll == [
             ("hover", (500, 200)),
             ("click", (500, 200, False)),
             ("hover", (600, 400)),
             ("click", (600, 400, False)),
+            ("hover", (500, 400)),
             ("hover", (500, 400)),
             ("hover", (500, 400)),
             ("type", "line1"),

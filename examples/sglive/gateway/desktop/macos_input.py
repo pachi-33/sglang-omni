@@ -344,7 +344,15 @@ async def hover(x: float, y: float) -> None:
 
 
 def scroll(pixels: int) -> None:
-    event = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels)
+    delta = -int(pixels)
+    event = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, delta)
+    # Mark continuous pixel scrolling with point/fixed deltas so Chromium and Retina displays
+    # apply the full delta instead of collapsing or throttling small wheel ticks.
+    Q.CGEventSetIntegerValueField(event, Q.kCGScrollWheelEventIsContinuous, 1)
+    Q.CGEventSetIntegerValueField(event, Q.kCGScrollWheelEventPointDeltaAxis1, delta)
+    Q.CGEventSetDoubleValueField(
+        event, Q.kCGScrollWheelEventFixedPtDeltaAxis1, float(delta)
+    )
     # Mos, an app that smooths the mouse wheel, takes an event without this count for the wheel, and nothing scrolled.
     Q.CGEventSetIntegerValueField(event, Q.kCGScrollWheelEventScrollCount, 1)
     post(event)

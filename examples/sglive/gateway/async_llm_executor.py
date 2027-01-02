@@ -146,7 +146,7 @@ PURE_VISION_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "scroll",
-        "description": "Scroll vertically by dy pixels (positive down, negative up; amount and direction='down'|'up' also accepted). Optional coordinate=[x, y] in [0, 1000] (defaults to [500, 500]).",
+        "description": "Scroll vertically by dy pixels (positive down, negative up; ~600 is half a screen, ~900 is one screen; amount and direction='down'|'up' also accepted; small 1..20 values are treated as wheel notches * 100 px). Optional coordinate=[x, y] in [0, 1000] (defaults to [500, 500]).",
         "parameters": {
             "type": "object",
             "properties": {
@@ -770,10 +770,17 @@ class AsyncLLMExecutor:
                 )
                 return {"ok": True}, None
             if name == "scroll":
-                raw_dy = args.get("dy")
-                if raw_dy is None:
-                    raw_dy = args.get("amount", 500)
-                dy = int(raw_dy)
+                raw_val = args.get("dy")
+                if raw_val is None:
+                    raw_val = args.get("amount", 600)
+                raw_dy = int(raw_val)
+                dy = raw_dy
+                if dy == 0:
+                    dy = 600
+                elif 1 <= abs(dy) <= 20:
+                    # Models frequently pass wheel notches/lines (e.g. amount=5) instead of pixels.
+                    dy *= 100
+                dy = max(-2400, min(2400, dy))
                 direction = str(args.get("direction", "")).strip().lower()
                 if direction == "up" and dy > 0:
                     dy = -dy
@@ -789,16 +796,17 @@ class AsyncLLMExecutor:
                 self._update_white_pointer(px, py)
                 self._check_pure_input_guard(target)
                 await macos_input.hover(px, py)
-                ticks = max(4, min(12, max(1, abs(dy)) // 60))
-                step_px = int(round(dy / ticks)) if ticks > 0 else dy
-                if step_px == 0 and dy != 0:
-                    step_px = 1 if dy > 0 else -1
-                for _ in range(ticks):
+                # Send smooth ~80Hz continuous pixel ticks whose sum equals dy exactly.
+                ticks = max(6, min(24, (abs(dy) + 54) // 55))
+                base_step, rem = divmod(abs(dy), ticks)
+                sign = 1 if dy > 0 else -1
+                for i in range(ticks):
                     self._check_pure_input_guard(target)
-                    macos_input.scroll(step_px)
-                    await asyncio.sleep(0.025)
+                    tick_px = sign * (base_step + (1 if i < rem else 0))
+                    macos_input.scroll(tick_px)
+                    await asyncio.sleep(0.012)
                 print(
-                    f"[PureVision] step={step_idx} scroll dy={dy} ticks={ticks} "
+                    f"[PureVision] step={step_idx} scroll raw={raw_dy} -> dy={dy} ticks={ticks} "
                     f"at px=({round(px)},{round(py)})",
                     flush=True,
                 )
