@@ -300,6 +300,8 @@ class MirrorMtpEngine(Protocol):
         *,
         cache_view: Sequence[object] | None = None,
         prev_hc: object = None,
+        pixel_values: object = None,
+        image_grid_thw: object = None,
     ) -> tuple[int, object]: ...
 
     def mtp_step(
@@ -333,6 +335,8 @@ class MtpMirrorMaster:
         *,
         cache_view: Sequence[object] | None = None,
         prev_hc_block: object = None,
+        pixel_values: object = None,
+        image_grid_thw: object = None,
     ) -> int:
         view_list = list(cache_view) if cache_view else []
         prev_hc = (
@@ -348,16 +352,19 @@ class MtpMirrorMaster:
                 if prev_hc_block is not None
                 else None
             )
-            send_frame(
-                self.mirror.pipe,
-                {
-                    "kind": "mtp_prefill",
-                    "ids": [int(x) for x in prompt_ids],
-                    "write": w_h,
-                    "view": v_hs,
-                    "prev_hc": p_h,
-                },
-            )
+            frame_payload: dict[str, object] = {
+                "kind": "mtp_prefill",
+                "ids": [int(x) for x in prompt_ids],
+                "write": w_h,
+                "view": v_hs,
+                "prev_hc": p_h,
+            }
+            if pixel_values is not None and image_grid_thw is not None:
+                frame_payload["pixel_values"] = pixel_values
+                frame_payload["image_grid_thw"] = image_grid_thw
+            else:
+                pass
+            send_frame(self.mirror.pipe, frame_payload)
         else:
             pass
         first_tok, last_hc = self.mtp.mtp_prefill(
@@ -365,6 +372,8 @@ class MtpMirrorMaster:
             write_to,
             cache_view=view_list if view_list else None,
             prev_hc=prev_hc,
+            pixel_values=pixel_values,
+            image_grid_thw=image_grid_thw,
         )
         if self.mirror is not None:
             ack = recv_frame(self.mirror.pipe)
@@ -476,11 +485,15 @@ def run_mirror_loop(
                     if prev_hc_handle is not None
                     else None
                 )
+                pv_obj = msg.get("pixel_values")
+                grid_obj = msg.get("image_grid_thw")
                 _, last_hc = mtp_engine.mtp_prefill(
                     as_int_list(msg.get("ids")),
                     write_blk,
                     cache_view=view_blks,
                     prev_hc=prev_hc_obj,
+                    pixel_values=pv_obj,
+                    image_grid_thw=grid_obj,
                 )
                 hc_state[w_handle] = last_hc
                 send_frame(pipe, {"kind": "ack"})

@@ -191,6 +191,8 @@ class MtpRunnerLike(Protocol):
         *,
         cache_view: Sequence[object] | None = None,
         prev_hc_block: object = None,
+        pixel_values: object = None,
+        image_grid_thw: object = None,
     ) -> int: ...
 
     def mtp_step(
@@ -778,13 +780,9 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     )
                 else:
                     pass
-                has_image = (
-                    turn_pixel_values is not None and turn_image_grid is not None
-                )
                 use_mtp = (
                     self.mtp_runner is not None
                     and attempt == 0
-                    and not has_image
                     and len(tail_tokens) <= self.root_chunk_tokens
                 )
                 if use_mtp and self.mtp_runner is not None:
@@ -794,6 +792,8 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         out_block,
                         cache_view=[prefix_blk] if prefix_blk is not None else None,
                         prev_hc_block=prefix_blk,
+                        pixel_values=turn_pixel_values,
+                        image_grid_thw=turn_image_grid,
                     )
                     prefill_s += time.perf_counter() - t_mp0
                     parser, raw_calls, steps = await self.run_decode_attempt_mtp(

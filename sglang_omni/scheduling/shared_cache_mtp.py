@@ -317,6 +317,7 @@ class SharedCacheMTPEngine:
         plan: _SharedCacheStepPlan,
         *,
         gdn_verify_cfg: Optional[Tuple[int, int, Dict[int, torch.Tensor], Dict[int, torch.Tensor]]] = None,
+        input_embeds: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Run target model forward returning ``(logits, hc_hidden_states)``."""
         saved_gdn: List[Tuple[Any, Any]] = []
@@ -377,9 +378,12 @@ class SharedCacheMTPEngine:
                         obj.forward = orig_fn
         else:
             with scheduler._hook_qwen3_moe_attention(plan):
-                hidden_states = self.target_model.model(
+                model_kwargs: Dict[str, Any] = dict(
                     input_ids=input_ids, positions=positions, forward_batch=fb
                 )
+                if input_embeds is not None:
+                    model_kwargs["input_embeds"] = input_embeds.to(device=self.device)
+                hidden_states = self.target_model.model(**model_kwargs)
 
         # Capture unmixed HC stream for MTP draft conditioning
         hc_out = getattr(self.target_model.model, "last_hc_hidden_states", None)
@@ -715,6 +719,8 @@ class SharedCacheMTPEngine:
         *,
         cache_view: Optional[Sequence[SharedCacheBlock]] = None,
         prev_hc: Optional[torch.Tensor] = None,
+        pixel_values: Optional[torch.Tensor] = None,
+        image_grid_thw: Optional[torch.Tensor] = None,
     ) -> Tuple[int, torch.Tensor]:
         """Run target prefill + warm 1-layer draft KV; return ``(first_tok, last_hc)``."""
         ids = torch.as_tensor(prompt_ids, dtype=torch.int64, device="cpu").flatten()
@@ -729,30 +735,55 @@ class SharedCacheMTPEngine:
             else []
         )
         old_tokens = write_to.num_tokens
+        old_mrope_span = write_to.mrope_span
         new_pages = scheduler._alloc_pages(write_to.pages_needed(s_len))
         new_slots = write_to.append_with_pages(new_pages, ids.tolist())
 
         local_arange = torch.arange(s_len, dtype=torch.int32, device=self.device)
-        rope_s = local_arange + old_tokens if old_tokens > 0 else local_arange
+        causal_s = local_arange + old_tokens if old_tokens > 0 else local_arange
+        use_img_mrope = (
+            pixel_values is not None
+            and image_grid_thw is not None
+            and scheduler.mrope_section is not None
+        )
+        key_pos_3d_t: Optional[torch.Tensor] = None
+        self_q_pos_3d_t: Optional[torch.Tensor] = None
+        sub_q_pos_3d_t: Optional[torch.Tensor] = None
+        if use_img_mrope:
+            pos_3d_s, mrope_delta = scheduler._build_image_mrope_positions(
+                ids,
+                image_grid_thw,  # type: ignore[arg-type]
+                base_pos=old_mrope_span,
+            )
+            write_to.mrope_span_override = old_mrope_span + mrope_delta
+            key_pos_3d_t = pos_3d_s
+            self_q_pos_3d_t = pos_3d_s
+            rope_s = pos_3d_s[0]
+        else:
+            rope_s = local_arange + old_mrope_span if old_mrope_span > 0 else local_arange
         q_rows = local_arange.to(torch.long)
         n_ctx = len(ctx_blocks)
         max_segments = 1 + n_ctx
 
         if n_ctx > 0:
-            ctx_total = sum(b.num_tokens for b in ctx_blocks)
+            ctx_mrope_total = sum(b.mrope_span for b in ctx_blocks)
             ctx_q_row_parts: List[torch.Tensor] = []
             ctx_q_rope_parts: List[torch.Tensor] = []
+            ctx_q_pos_3d_parts: List[torch.Tensor] = []
             ctx_pad_parts: List[torch.Tensor] = []
             ctx_slots_parts: List[torch.Tensor] = []
             ctx_slot_off_parts: List[torch.Tensor] = []
             ctx_slot_len_parts: List[torch.Tensor] = []
             ctx_slot_cursor = 0
-            seg_start = 0
+            seg_mrope_start = 0
             for seg_idx, cb in enumerate(ctx_blocks):
                 cb_len = cb.num_tokens
                 cb_slots_t = torch.tensor(cb.slots, dtype=torch.int32, device=self.device)
+                shift = ctx_mrope_total - seg_mrope_start
                 ctx_q_row_parts.append(q_rows)
-                ctx_q_rope_parts.append(rope_s + (ctx_total - seg_start))
+                ctx_q_rope_parts.append(rope_s + shift)
+                if key_pos_3d_t is not None:
+                    ctx_q_pos_3d_parts.append(key_pos_3d_t + shift)
                 ctx_pad_parts.append(q_rows * max_segments + seg_idx)
                 ctx_slots_parts.append(cb_slots_t.repeat(s_len))
                 ctx_slot_off_parts.append(local_arange * cb_len + ctx_slot_cursor)
@@ -760,9 +791,11 @@ class SharedCacheMTPEngine:
                     torch.full((s_len,), cb_len, dtype=torch.int32, device=self.device)
                 )
                 ctx_slot_cursor += cb_len * s_len
-                seg_start += cb_len
+                seg_mrope_start += cb.mrope_span
             sub_q_row = torch.cat(ctx_q_row_parts, dim=0)
             sub_q_rope_pos = torch.cat(ctx_q_rope_parts, dim=0)
+            if ctx_q_pos_3d_parts:
+                sub_q_pos_3d_t = torch.cat(ctx_q_pos_3d_parts, dim=1)
             sub_pad_slot = torch.cat(ctx_pad_parts, dim=0)
             ctx_slots = torch.cat(ctx_slots_parts, dim=0)
             ctx_slot_offsets = torch.cat(ctx_slot_off_parts, dim=0)
@@ -791,21 +824,48 @@ class SharedCacheMTPEngine:
             self_req_slots=torch.tensor(write_to.slots, dtype=torch.int32, device=self.device),
             self_req_slot_offsets=torch.tensor([0], dtype=torch.int32, device=self.device),
             self_q_req_id=torch.zeros((s_len,), dtype=torch.int32, device=self.device),
-            self_q_causal_len=rope_s + 1,
+            self_q_causal_len=causal_s + 1,
             self_q_rope_pos=rope_s,
             self_pad_slot=q_rows * max_segments + n_ctx,
             gdn_requests=((0, s_len, tuple(ctx_blocks), write_to),),
             npu_prefill_self_ranges=(
                 (0, s_len, 0, len(write_to.slots), old_tokens),
             ),
+            key_pos_3d=key_pos_3d_t,
+            self_q_pos_3d=self_q_pos_3d_t,
+            sub_q_pos_3d=sub_q_pos_3d_t,
         )
         ids_dev = ids.to(self.device)
         pos_dev = torch.zeros_like(ids_dev)
         fb = scheduler._make_forward_batch(ids_dev, pos_dev, plan.out_cache_loc, s_len, plan=plan)
         self._enable_hc_capture(fb)
 
+        input_embeds: Optional[torch.Tensor] = None
+        if pixel_values is not None and image_grid_thw is not None:
+            with torch.inference_mode():
+                visual = getattr(self.target_model, "visual", None)
+                if visual is None:
+                    raise RuntimeError(
+                        "pixel_values provided but target_model has no visual tower (check language_model_only=False)"
+                    )
+                pv = pixel_values.to(device=self.device, dtype=visual.dtype)
+                grid = image_grid_thw.to(device=self.device, dtype=torch.int64)
+                vis_feats = visual(pv, grid_thw=grid)
+                embeds = self.target_model.model.embed_tokens(ids_dev).clone()
+                img_mask = ids_dev == scheduler.image_token_id
+                n_mask = int(img_mask.sum().item())
+                n_vis = int(vis_feats.shape[0])
+                if n_mask != n_vis:
+                    raise ValueError(
+                        f"Vision token count mismatch: {n_mask} image pads vs {n_vis} visual features"
+                    )
+                embeds[img_mask] = vis_feats.to(dtype=embeds.dtype)
+                input_embeds = embeds
+
         with torch.inference_mode(), scheduler._ple_forward_context(plan, fb):
-            logits, hc_all = self._run_target_forward_with_hc(ids_dev, pos_dev, fb, plan)
+            logits, hc_all = self._run_target_forward_with_hc(
+                ids_dev, pos_dev, fb, plan, input_embeds=input_embeds
+            )
 
         first_tok = int(logits[0].argmax().item())
         if scheduler.tp_size > 1:
@@ -865,11 +925,24 @@ class SharedCacheMTPEngine:
                 d_sl_cat = torch.empty((0,), dtype=torch.int32, device=self.device)
                 d_off_cat = torch.empty((0,), dtype=torch.int32, device=self.device)
                 d_ln_cat = torch.empty((0,), dtype=torch.int32, device=self.device)
-            d_kpos = torch.tensor(
-                [last_ctx_blk.num_tokens - 1, *range(old_tokens, old_tokens + s_len - 1)],
-                dtype=torch.int32,
-                device=self.device,
-            )
+            if key_pos_3d_t is not None:
+                d_kpos = torch.cat(
+                    [
+                        torch.tensor(
+                            [last_ctx_blk.mrope_span - 1],
+                            dtype=torch.int32,
+                            device=self.device,
+                        ),
+                        key_pos_3d_t[0, :-1],
+                    ],
+                    dim=0,
+                )
+            else:
+                d_kpos = torch.tensor(
+                    [last_ctx_blk.mrope_span - 1, *range(old_mrope_span, old_mrope_span + s_len - 1)],
+                    dtype=torch.int32,
+                    device=self.device,
+                )
             d_plan = _SharedCacheStepPlan(
                 out_cache_loc=torch.tensor(d_write_slots, dtype=torch.long, device=self.device),
                 key_rope_pos=d_kpos,
@@ -1025,16 +1098,20 @@ class SharedCacheMTPEngine:
             )
 
         # Snapshot blocks & allocate k_ver target slots per worker
-        snapshots: List[Tuple[SharedCacheBlock, int, int]] = []
+        snapshots: List[Tuple[SharedCacheBlock, int, int, int, Optional[int]]] = []
         worker_new_slots: List[List[int]] = []
         worker_old_tokens: List[int] = []
+        worker_old_mrope: List[int] = []
         worker_ctx_only: List[List[SharedCacheBlock]] = []
         for ctx in contexts:
             out_blk = ctx.output_block
             old_t = out_blk.num_tokens
             old_p = out_blk.num_pages
-            snapshots.append((out_blk, old_t, old_p))
+            old_mrope = out_blk.mrope_span
+            old_mrope_ov = out_blk.mrope_span_override
+            snapshots.append((out_blk, old_t, old_p, old_mrope, old_mrope_ov))
             worker_old_tokens.append(old_t)
+            worker_old_mrope.append(old_mrope)
             ctx_only = [b for b in ctx.cache_view.non_empty_blocks() if b is not out_blk]
             worker_ctx_only.append(ctx_only)
             new_pages = scheduler._alloc_pages(out_blk.pages_needed(k_ver))
@@ -1073,8 +1150,9 @@ class SharedCacheMTPEngine:
                             break
                         meta.append((len(d_slots_flat), len(cb.slots), seg_start))
                         d_slots_flat.extend(cb.slots)
-                        seg_start += len(cb.slots)
+                        seg_start += cb.mrope_span
                     old_t = worker_old_tokens[wi]
+                    old_mrope = worker_old_mrope[wi]
                     out_off = len(d_slots_flat)
                     if old_t > 0:
                         d_slots_flat.extend(ctx.output_block.slots[:old_t])
@@ -1082,7 +1160,7 @@ class SharedCacheMTPEngine:
                     w_seg_meta.append(meta)
                     w_out_base_off.append(out_off)
                     w_out_base_start.append(seg_start)
-                    w_total_ctx.append(seg_start + old_t)
+                    w_total_ctx.append(seg_start + old_mrope)
                 if len(d_slots_flat) > d_bucket.max_slots:
                     raise ValueError(
                         f"Draft decode plan requires {len(d_slots_flat)} slots, exceeding bucket.max_slots={d_bucket.max_slots}"
@@ -1099,8 +1177,9 @@ class SharedCacheMTPEngine:
                 for step in range(k_draft):
                     for wi in range(w):
                         old_t = worker_old_tokens[wi]
+                        old_mrope = worker_old_mrope[wi]
                         h_out[step, wi] = worker_new_slots[wi][step]
-                        h_kpos[step, wi] = old_t + step
+                        h_kpos[step, wi] = old_mrope + step
                         q_pos = w_total_ctx[wi] + step
                         seg_i = 0
                         for s_off, s_len, s_start in w_seg_meta[wi]:
@@ -1313,22 +1392,25 @@ class SharedCacheMTPEngine:
                 verify_ids_flat.extend(cand)
             out_loc_flat.extend(worker_new_slots[wi])
             old_t = worker_old_tokens[wi]
+            old_mrope = worker_old_mrope[wi]
             # Context segments: all other non-empty blocks PLUS already-accepted out_blk[:old_t]!
-            ctx_segs: List[List[int]] = [list(cb.slots) for cb in worker_ctx_only[wi]]
+            ctx_segs: List[Tuple[List[int], int]] = [
+                (list(cb.slots), cb.mrope_span) for cb in worker_ctx_only[wi]
+            ]
             if old_t > 0:
-                ctx_segs.append(list(ctx.output_block.slots[:old_t]))
-            ctx_total = sum(len(s) for s in ctx_segs)
+                ctx_segs.append((list(ctx.output_block.slots[:old_t]), old_mrope))
+            ctx_total = sum(ms for _, ms in ctx_segs)
             # Deduplicate context slots per worker: append once and reuse offsets across k_ver rows.
             seg_meta: List[Tuple[int, int, int]] = []
             seg_start = 0
-            for seg_slots in ctx_segs[:m_ctx_b]:
+            for seg_slots, seg_mrope in ctx_segs[:m_ctx_b]:
                 seg_meta.append((len(all_ctx_slots), len(seg_slots), seg_start))
                 all_ctx_slots.extend(seg_slots)
-                seg_start += len(seg_slots)
+                seg_start += seg_mrope
             for s_i in range(k_ver):
-                kpos_flat.append(old_t + s_i)
+                kpos_flat.append(old_mrope + s_i)
                 self_slots_flat.append(worker_new_slots[wi][s_i])
-                self_qpos_flat.append(old_t + s_i)
+                self_qpos_flat.append(old_mrope + s_i)
                 abs_q_pos = ctx_total + s_i
                 for seg_i, (s_off, s_len, s_start) in enumerate(seg_meta):
                     flat = row * m_ctx_b + seg_i
@@ -1398,7 +1480,7 @@ class SharedCacheMTPEngine:
         total_accepted_draft = 0
 
         for wi, ctx in enumerate(contexts):
-            out_blk, old_t, old_p = snapshots[wi]
+            out_blk, old_t, old_p, old_mrope, old_mrope_ov = snapshots[wi]
             n_acc = 1  # token 0 (cur_tokens[wi]) is always accepted
             cand = [cur_tokens[wi]] + draft_tokens[wi]
             for s_i in range(k_draft):
@@ -1414,6 +1496,8 @@ class SharedCacheMTPEngine:
             if n_acc < k_ver:
                 keep_pages = (old_t + n_acc + out_blk.page_size - 1) // out_blk.page_size
                 freed = out_blk.truncate_to(old_t + n_acc, max(old_p, keep_pages))
+                if old_mrope_ov is not None:
+                    out_blk.mrope_span_override = old_mrope + n_acc
                 scheduler._free_pages(freed)
                 # Roll back GDN state & conv state to exact accepted step
                 if v_bucket.gdn_states_stacked is not None:
