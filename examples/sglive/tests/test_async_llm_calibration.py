@@ -25,6 +25,7 @@ from gateway.async_llm_calibration import (  # noqa: E402
     fit_calibration,
     render_calibration_image,
     run_startup_calibration,
+    suppress_voxt_windows,
 )
 from gateway.async_llm_executor import AsyncLLMExecutor  # noqa: E402
 from gateway.warmup import warm_models  # noqa: E402
@@ -371,3 +372,39 @@ def test_warm_models_runs_or_skips_calibration() -> None:
             assert report2 == "async_llm: skipped HTTP router/executor warm-up"
 
     asyncio.run(scenario())
+
+
+def test_suppress_voxt_windows_excludes_pid_and_restores_app() -> None:
+    calls: list[str] = []
+
+    class FakeApp:
+        def __init__(self, pid: int, hidden: bool = False) -> None:
+            self._pid = pid
+            self._hidden = hidden
+
+        def processIdentifier(self) -> int:
+            return self._pid
+
+        def isHidden(self) -> bool:
+            return self._hidden
+
+        def hide(self) -> bool:
+            calls.append(f"hide:{self._pid}")
+            self._hidden = True
+            return True
+
+        def unhide(self) -> bool:
+            calls.append(f"unhide:{self._pid}")
+            self._hidden = False
+            return True
+
+    fake_app = FakeApp(24112, hidden=False)
+    page = SimpleNamespace(extra_hidden_process_ids=set())
+    with patch(
+        "gateway.async_llm_calibration.find_voxt_apps", return_value=[fake_app]
+    ):
+        with suppress_voxt_windows(page, hide_app=True):
+            assert 24112 in page.extra_hidden_process_ids
+            assert calls == ["hide:24112"]
+    assert 24112 not in page.extra_hidden_process_ids
+    assert calls == ["hide:24112", "unhide:24112"]

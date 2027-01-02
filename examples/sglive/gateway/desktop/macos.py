@@ -456,6 +456,7 @@ def screenshot(
     quality: int,
     *,
     hidden_process_id: int | None,
+    extra_hidden_process_ids: frozenset[int] = frozenset(),
     timeout: float = 0,
     stream: ScreenStream | None = None,
     not_before: float = 0,
@@ -495,11 +496,14 @@ def screenshot(
         )
         if display is None:
             raise PlaywrightError("Display disconnected during capture")
+        excluded_pids = set(extra_hidden_process_ids)
+        if hidden_process_id is not None:
+            excluded_pids.add(hidden_process_id)
         hidden = [
             w
             for w in content.windows()
             if w.owningApplication() is not None
-            and w.owningApplication().processID() == hidden_process_id
+            and w.owningApplication().processID() in excluded_pids
         ]
         capture = SC.SCContentFilter.alloc().initWithDisplay_excludingWindows_(
             display, hidden
@@ -520,11 +524,14 @@ def screenshot(
             if timings is not None:
                 timings.update(stream_frame_hit=0, stream_miss=0, one_shot_count=0)
             # Window IDs are cheap to query and determine the exclusion filter.
+            excluded_pids = set(extra_hidden_process_ids)
+            if hidden_process_id is not None:
+                excluded_pids.add(hidden_process_id)
             hidden_ids = tuple(
                 sorted(
                     w["kCGWindowNumber"]
                     for w in on_screen_windows()
-                    if w["kCGWindowOwnerPID"] == hidden_process_id
+                    if w["kCGWindowOwnerPID"] in excluded_pids
                 )
             )
             key = target.display_id, target.display, target.image_size, hidden_ids
@@ -729,6 +736,7 @@ class DesktopPage:
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
         self.hidden_process_id = hidden_process_id
+        self.extra_hidden_process_ids: set[int] = set()
         self.screen_stream = ScreenStream()
         self.last_dispatch = 0.0
         self.action_generation = 0
@@ -935,6 +943,7 @@ class DesktopPage:
                     target,
                     quality,
                     hidden_process_id=self.hidden_process_id,
+                    extra_hidden_process_ids=frozenset(self.extra_hidden_process_ids),
                     timeout=timeout,
                     stream=self.screen_stream,
                     generation=generation,
@@ -978,6 +987,7 @@ class DesktopPage:
                     target,
                     70,
                     hidden_process_id=self.hidden_process_id,
+                    extra_hidden_process_ids=frozenset(self.extra_hidden_process_ids),
                     stream=self.screen_stream,
                     not_before=max(self.last_dispatch, not_before),
                     deadline=deadline,

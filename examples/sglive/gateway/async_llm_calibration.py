@@ -17,12 +17,15 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import logging
 import math
 import os
+import sys
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -507,6 +510,80 @@ def _default_ws_headers() -> dict[str, str]:
     return {}
 
 
+VOXT_BUNDLE_IDS: frozenset[str] = frozenset({"dev.hehehai.voxtnew"})
+
+
+def find_voxt_apps() -> list[Any]:
+    """Return running Voxt NSRunningApplication instances on macOS."""
+    if sys.platform != "darwin":
+        return []
+    try:
+        import AppKit
+
+        out: list[Any] = []
+        for app in AppKit.NSWorkspace.sharedWorkspace().runningApplications():
+            bid = str(app.bundleIdentifier() or "")
+            if bid in VOXT_BUNDLE_IDS:
+                out.append(app)
+        return out
+    except Exception:
+        return []
+
+
+def voxt_process_ids() -> set[int]:
+    """Return PIDs for running Voxt main app processes (to exclude from screenshots)."""
+    pids: set[int] = set()
+    for app in find_voxt_apps():
+        try:
+            pid = int(app.processIdentifier())
+            if pid > 0:
+                pids.add(pid)
+        except Exception:
+            pass
+    return pids
+
+
+@contextlib.contextmanager
+def suppress_voxt_windows(page: Any, *, hide_app: bool = True) -> Iterator[None]:
+    """Exclude Voxt windows from ScreenCaptureKit capture and optionally hide its app.
+
+    Keeping Voxt excluded from screenshots lets Qwen4 see the real desktop underneath;
+    hiding the NSRunningApplication additionally prevents Voxt's main window from
+    intercepting CGEvent mouse clicks directed at windows behind it.
+    """
+    extra_hidden = getattr(page, "extra_hidden_process_ids", None)
+    added_pids: set[int] = set()
+    hidden_apps: list[Any] = []
+    apps = find_voxt_apps()
+    if isinstance(extra_hidden, set):
+        for app in apps:
+            try:
+                pid = int(app.processIdentifier())
+                if pid > 0 and pid not in extra_hidden:
+                    extra_hidden.add(pid)
+                    added_pids.add(pid)
+            except Exception:
+                pass
+    if hide_app:
+        for app in apps:
+            try:
+                if not app.isHidden():
+                    if app.hide():
+                        hidden_apps.append(app)
+            except Exception:
+                pass
+    try:
+        yield
+    finally:
+        for app in hidden_apps:
+            try:
+                app.unhide()
+            except Exception:
+                pass
+        if isinstance(extra_hidden, set):
+            extra_hidden.difference_update(added_pids)
+
+
 async def run_startup_calibration(
     gateway: Any,
     *,
@@ -526,7 +603,10 @@ async def run_startup_calibration(
     disp_size = DEFAULT_DISPLAY_SIZE
 
     try:
-        base_img, disp_size = await _capture_base_image_and_display(gateway)
+        cal_page = getattr(getattr(gateway, "tabs", None), "page", None)
+        with suppress_voxt_windows(cal_page, hide_app=True):
+            await asyncio.sleep(0.15)
+            base_img, disp_size = await _capture_base_image_and_display(gateway)
         for idx, target_xy in enumerate(targets):
             data_url, img_size = render_calibration_image(
                 base_img, target_xy, label="TARGET"

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import logging
@@ -23,7 +24,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import websockets
-from gateway.async_llm_calibration import MouseCalibration, draw_coordinate_grid
+from gateway.async_llm_calibration import (
+    MouseCalibration,
+    draw_coordinate_grid,
+    suppress_voxt_windows,
+)
 from gateway.config import settings
 from gateway.executor.executor import ActionPermission, Emit, StepMetric
 from gateway.executor.tabs import Tabs
@@ -1141,7 +1146,15 @@ class AsyncLLMExecutor:
         answer: str | None = None
         logger.info(f"[AsyncLLMExecutor] connecting {ws_url} task={task!r}")
         await self.emit({"type": "phase", "phase": "acting"})
+        hide_voxt = bool(settings.async_llm_vision or settings.async_llm_pure_vision)
+        page_obj = getattr(self.tabs, "page", None) if self.tabs is not None else None
+        voxt_guard = contextlib.ExitStack()
         try:
+            voxt_guard.enter_context(
+                suppress_voxt_windows(page_obj, hide_app=hide_voxt)
+            )
+            if hide_voxt:
+                await asyncio.sleep(0.12)
             async with websockets.connect(
                 ws_url,
                 additional_headers=headers if headers else None,
@@ -1357,6 +1370,8 @@ class AsyncLLMExecutor:
                 }
             )
             return str(exc)
+        finally:
+            voxt_guard.close()
 
         final_answer = answer or "Done."
         await self.emit(
