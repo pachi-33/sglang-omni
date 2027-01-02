@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
+    <meta name="docbuild:last-update" content="Jan 02, 2027"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -298,6 +298,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/inclusionai.html">InclusionAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="llada2_uni.html">LLaDA2.0-Uni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="llada3_live.html">LLaDA3.0-Live</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_asr.html">Ming-3.0-asr-tiny</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_audio.html">Ming-3.0-audio-flash</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_tts.html">Ming-3.0-TTS</a></li>
@@ -344,6 +345,7 @@
 <li class="toctree-l2"><a class="reference internal" href="moss_transcribe_diarize.html">MOSS-Transcribe-Diarize</a></li>
 <li class="toctree-l2"><a class="reference internal" href="moss_tts.html">MOSS-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="moss_tts_local.html">MOSS-TTS-Local</a></li>
+<li class="toctree-l2"><a class="reference internal" href="moss_speech.html">MOSS-Speech</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/qwen.html">Qwen</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -374,6 +376,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="glm_tts.html">GLM-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="irodori_tts.html">Irodori-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="miburi.html">MIBURI</a></li>
 <li class="toctree-l2"><a class="reference internal" href="sglive.html">SGLive: Voice Computer Use</a></li>
@@ -714,12 +717,8 @@
 <h2>Quick start<a class="headerlink" href="#quick-start" title="Link to this heading">#</a></h2>
 <section id="installation-requirements">
 <h3>Installation requirements<a class="headerlink" href="#installation-requirements" title="Link to this heading">#</a></h3>
-<p>Follow the <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">CUDA installation guide</span></a> on Linux with NVIDIA CUDA GPUs, then install the <code class="docutils literal notranslate"><span class="pre">haru</span></code> extra (<code class="docutils literal notranslate"><span class="pre">haru-speech==0.1.1</span></code>):</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"sglang-omni[haru]"</span>
-</pre></div>
-</div>
-<p>For a source install from the repository root, run <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">--prerelease=allow</span> <span class="pre">-e</span> <span class="pre">'.[haru]'</span></code>. Run the commands below from the repository root when referencing <code class="docutils literal notranslate"><span class="pre">examples/haru/session_122b_h100.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">playground/realtime/app.py</span></code>.</p>
-<p>On Intel XPU the commands above would pull CUDA torch; follow <a class="reference internal" href="../other_platforms/installation_xpu.html#haru-full-duplex-speech-to-speech-single-xpu"><span class="std std-ref">Haru on Intel XPU</span></a> instead.</p>
+<p>Follow the <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">CUDA installation guide</span></a> on Linux with NVIDIA CUDA GPUs. Native source installs need no Haru extra; older released wheels still require the <code class="docutils literal notranslate"><span class="pre">haru</span></code> extra. Run the commands below from the repository root when referencing <code class="docutils literal notranslate"><span class="pre">examples/haru/session_122b_h100.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">playground/realtime/app.py</span></code>.</p>
+<p>On Intel XPU, follow <a class="reference internal" href="../other_platforms/installation_xpu.html#haru-full-duplex-speech-to-speech-single-xpu"><span class="std std-ref">Haru on Intel XPU</span></a> instead.</p>
 </section>
 <section id="start-the-server-and-check-readiness">
 <h3>Start the server and check readiness<a class="headerlink" href="#start-the-server-and-check-readiness" title="Link to this heading">#</a></h3>
@@ -1001,7 +1000,7 @@ By SGLang-Omni Team
 
   <p class="copyright">
     
-      © Copyright 2025-2026, SGLang-Omni.
+      © Copyright 2025-2027, SGLang-Omni.
       <br/>
     
   </p>
@@ -1010,7 +1009,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 29, 2026.
+  Last updated on Jan 02, 2027.
   <br/>
 </p>
   </div>
